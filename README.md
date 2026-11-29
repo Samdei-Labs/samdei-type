@@ -25,8 +25,11 @@ Release article: [Samdei Type: open models that turn romanized Khmer into Khmer 
 
 Samdei (សំដី, "what you say") is our team, Samdei Labs.
 
-**1.0 (2026-11-24)** runs the v1 models (Samdei Type Bench CER: Mini 0.049, Base 0.040). The v0.1 models are at
-revision `v0.1` of each repo: `Converter("samdei/samdei-type-base", revision="v0.1")`.
+**Models v4.0 (2026-11-29).** Samdei Type Bench CER: Mini 0.045, Base 0.036 (v1: 0.049, 0.040), on the 2,094 items
+whose Khmer does not occur in the training data. Every 1.0 release of the package runs them. Since 1.0.2, every Khmer
+output follows the encoding structure of [Unicode Technical Note #61](https://www.unicode.org/notes/tn61/) (step 4 of
+"How decoding works"); the scores do not change. The earlier models are at revisions `v1` and `v0.1` of each repo:
+`Converter("samdei/samdei-type-base", revision="v1")`.
 
 ## Install
 
@@ -56,13 +59,16 @@ $ echo "saek nh tv rean" | samdei-type -                  # one message per line
 ស្អែកខ្ញុំទៅរៀន
 $ samdei-type --nbest "jam knhom bontech"                 # also each piece's candidates and scores
 ចាំខ្ញុំបន្តិច
-       -8.16  ចាំខ្ញុំបន្តិច
-      -11.31  ចាំ ខ្ញុំបន្តិច
+       -8.19  ចាំខ្ញុំបន្តិច
+      -11.71  ចាំ ខ្ញុំបន្តិច
       ...
 ```
 
 `samdei-type --help` lists the options: `--backend torch|onnx`, `--beam`, `--no-rerank` (beam search only),
-`--no-chunk`, `--tsv`, `--device`, `--threads`. `python -m samdei_type` runs the same command.
+`--no-chunk`, `--tsv`, `--device`, `--threads`. `python -m samdei_type` runs the same command. Keep the pieces:
+`--no-chunk` (and `chunk=False` in Python) decodes each message whole, which the models were not trained for. On whole
+messages Mini v4.0 is clearly weaker than v1 (Samdei Type Bench CER without LMs 0.197 vs 0.157; Base 0.123 vs 0.120),
+and on long ones it can repeat words.
 
 The first run downloads the files the model uses into the Hugging Face cache (`~/.cache/huggingface`). After
 that it only checks the Hub for updates and works offline; set `HF_HUB_OFFLINE=1` to skip the check.
@@ -84,7 +90,7 @@ conv.convert_batch(["bong nham bay nov?", "ot mean wifi te"])
                                                          # ['បងញ៉ាំបាយនៅ?', 'អត់មាន wifi ទេ']
 conv.convert("ខ្ញុំចង់ទៅផ្សារ", reverse=True)             # 'knhom chong tov phsar'
 mini = Converter("samdei/samdei-type-mini")              # int8 ONNX graphs, as rerank.json says
-mini.nbest(mini.pieces("jam knhom bontech"))             # [[('ចាំខ្ញុំបន្តិច', -8.16), ...]]
+mini.nbest(mini.pieces("jam knhom bontech"))             # [[('ចាំខ្ញុំបន្តិច', -8.19), ...]]
 ```
 
 `Converter` reads the model's `rerank.json`, so it decodes as the published scores were computed: the backend,
@@ -98,6 +104,7 @@ from samdei_type.evaluation import chunk_source, translate
 from samdei_type.model import load
 from samdei_type.rerank import Reranker
 from samdei_type.text import drop_commas
+from samdei_type.utn61 import clean_nbest
 
 d = snapshot_download("samdei/samdei-type-base")
 model, sv, tv = load(d)                                  # config.json + model.safetensors
@@ -106,7 +113,8 @@ rr = Reranker(weights, char_lm=f"{d}/lm/char5_nowiki.npz", word_lm=f"{d}/lm/word
               channel=(model, sv, tv))                   # rerank.json "channel_self": the model itself
 pieces = chunk_source("knhom jong tov phsar", 8)
 nbest = translate(model, sv, tv, pieces, beam=5)
-print(drop_commas(" ".join(rr.rerank(p, hyps)[0][0] for p, hyps in zip(pieces, nbest))))
+best = [clean_nbest(rr.rerank(p, hyps), fallback=p) for p, hyps in zip(pieces, nbest)]   # as Converter.nbest
+print(drop_commas(" ".join(b[0][0] if b else "" for b in best)))
 ```
 
 For the int8 graphs, `OnnxConverter(f"{d}/onnx").beam(piece, k=5)` from `samdei_type.onnx_infer` gives a piece's
@@ -115,14 +123,21 @@ n-best list. That module uses only numpy and onnxruntime, and is the reference t
 ## How decoding works
 
 1. The input is cut into pieces of at most eight words, with a break after any punctuation mark
-   (`samdei_type.evaluation.chunk_source`). The models were trained on short pieces.
+   (`samdei_type.evaluation.chunk_source`). The models were trained on short pieces, and decoding whole messages
+   (`chunk=False`, `--no-chunk`) is worse, most of all with Mini v4.0.
 2. Each piece gets a beam search with k = 5 (`samdei_type.model.beam_cached`, or `OnnxConverter.beam`). A piece
    longer than 249 characters is cut.
 3. Each hypothesis y of input x is scored as `log P(y|x) + a·log P_char(y) + b·log P_word(y) − c·#OOV(y) + d·log P_ch(x|y)`
    (`samdei_type.rerank`). The channel model P_ch reads Khmer and predicts the romanized input, so it checks that a
    hypothesis explains all of the input. Since v1, Base is its own channel model (`"channel_self"` in
    `rerank.json`). The weights a–d come from the model's `rerank.json`.
-4. The best hypotheses of the pieces are joined with a space, and a comma that is not between two digits becomes a
+4. Each n-best list is brought into the encoding structure of
+   [Unicode Technical Note #61](https://www.unicode.org/notes/tn61/) (`samdei_type.utn61.clean_nbest`, since 1.0.2):
+   every hypothesis is normalized (SIL khnormal, with coeng TA U+17D2 U+178F and coeng DA U+17D2 U+178A both kept as
+   written; the visual form does not change), hypotheses that become identical are merged, and hypotheses that still
+   do not follow the structure are dropped (if none does, the romanized piece itself, when it passes the check; else
+   nothing). `nbest()` returns these lists.
+5. The best hypotheses of the pieces are joined with a space, and a comma that is not between two digits becomes a
    space, as in Khmer writing (`samdei_type.text.drop_commas`).
 
 ## Limitations
@@ -143,6 +158,7 @@ n-best list. That module uses only numpy and onnxruntime, and is the reference t
 | `samdei_type.rerank`, `samdei_type.lm` | n-best reranking; hashed character n-gram LM and word bigram LM |
 | `samdei_type.evaluation` | input chunking, batched decoding, CER and exact match (`score`, as for Samdei Type Bench) |
 | `samdei_type.text`, `samdei_type.khnormal` | Khmer normalization |
+| `samdei_type.utn61` | the UTN #61 check and normalization of the Khmer outputs (`normalize`, `is_valid`, `clean_nbest`) |
 | `samdei_type.vocab` | character vocabularies |
 | `samdei_type.cli` | the `samdei-type` command |
 

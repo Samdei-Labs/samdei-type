@@ -195,6 +195,9 @@ class TestReleasedModel(unittest.TestCase):
         conv = Converter(os.environ["SAMDEI_TYPE_MODEL"])
         self.assertEqual(canon(conv.convert("knhom jong tov phsar")), canon("ខ្ញុំចង់ទៅផ្សារ"))
         self.assertNotIn(",", conv.convert("ot mean wifi te, bong"))
+        from samdei_type.utn61 import is_valid
+        for hyps in conv.nbest(conv.pieces("knhom jong tov phsar, jam knhom bontech")):
+            self.assertTrue(hyps and all(is_valid(h) for h, _ in hyps))
 
 
 if __name__ == "__main__":

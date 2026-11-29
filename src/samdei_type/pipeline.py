@@ -11,6 +11,11 @@ paths of the language models (lm/) and the channel model ("channel_model"; "chan
 The input is cut into pieces of at most 8 words, breaking after punctuation (evaluation.chunk_source). Each
 piece gets a beam search with k = 5, its n-best list is reranked (rerank.Reranker), and the best outputs of
 the pieces are joined with a space. A comma not between digits becomes a space (text.drop_commas).
+
+Every Khmer output follows the encoding structure of Unicode Technical Note #61 (utn61): each candidate of a piece's
+n-best list is normalized (SIL khnormal, with coeng TA and coeng DA both kept as written), candidates that become
+identical are merged, and candidates that are still not valid are dropped (utn61.clean_nbest). If no candidate
+of a piece is valid, the romanized piece itself is returned for it.
 """
 import importlib.util
 import json
@@ -19,6 +24,7 @@ from pathlib import Path
 
 from .evaluation import chunk_khmer, chunk_source
 from .text import drop_commas, normalize_khmer
+from .utn61 import clean_nbest
 from .vocab import REV_TAG
 
 RERANK_CONFIG = "rerank.json"
@@ -170,7 +176,9 @@ class Converter:
         return chunk_source(text, self.max_words) if chunk else [text.strip()]
 
     def nbest(self, pieces: list[str]) -> list[list[tuple[str, float]]]:
-        """Per piece: [(khmer, score)], best first; with reranking, the scores are the reranked totals."""
+        """Per piece: [(khmer, score)], best first; with reranking, the scores are the reranked totals. Each list has
+        gone through utn61.clean_nbest: normalized to UTN #61, merged, candidates that are not valid dropped; if none
+        is valid, [(piece, -inf)]: the romanized piece itself."""
         if self.onnx is not None:
             lists = [self.onnx.beam(p, k=self.beam) for p in pieces]
         else:
@@ -178,7 +186,7 @@ class Converter:
             lists = translate(self.model, self.sv, self.tv, pieces, beam=self.beam)
         if self.reranker is not None:
             lists = [self.reranker.rerank(p, hyps) for p, hyps in zip(pieces, lists)]
-        return lists
+        return [clean_nbest(hyps, fallback=p) for p, hyps in zip(pieces, lists)]
 
     def convert_batch(self, texts: list[str], chunk: bool = True, reverse: bool = False) -> list[str]:
         """Convert several messages. Their pieces are decoded together (batched on the torch backend)."""
