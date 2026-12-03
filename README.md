@@ -187,7 +187,7 @@ The technical report is [paper/samdei-type.pdf](https://github.com/Samdei-Labs/s
 
 ```bibtex
 @misc{samdei-type-2026,
-  title  = {Samdei Type: Separating What Is Written from How It Is Spelled for Romanized Khmer Transliteration},
+  title  = {Samdei Type: Learning Romanized Khmer Transliteration Without a Spelling Standard},
   author = {Mengsay Loem},
   year   = {2026},
   note   = {Technical report},
